@@ -11,7 +11,7 @@ from array import array
 from collections import OrderedDict
 from pathlib import Path
 import threading
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 import networkx as nx
 from networkx.readwrite import json_graph
 from graphify.paths import consumed, read_graph_json
@@ -2025,6 +2025,7 @@ def _query_graph_text(
     seeds: list[str] | None = None,
     seed_root: Path | None = None,
     demote_docs: bool = True,
+    narrow: Callable[[nx.Graph, list[str]], list[str]] | None = None,
 ) -> str:
     # Explicit start nodes: an external ranker -- embeddings, a learned
     # retriever, grep -- can choose where the traversal begins instead of the
@@ -2061,7 +2062,7 @@ def _query_graph_text(
     # matching `explain` and `path` (#4511). A sentence, or a bare keyword that
     # only prefix/substring-matches labels, is not an ambiguous node name and
     # falls through to keyword scoring (#4517).
-    _refusal = _query_name_refusal(G, question)
+    _refusal = _query_name_refusal(G, question, narrow=narrow)
     if _refusal:
         return _refusal
     terms = _query_terms(question)
@@ -2616,7 +2617,12 @@ def _near_miss_message(G: nx.Graph, label: str, hits: list[str], *, limit: int =
     )
 
 
-def _resolve_single_node(G: nx.Graph, label: str) -> tuple[str | None, str | None]:
+def _resolve_single_node(
+    G: nx.Graph,
+    label: str,
+    *,
+    narrow: Callable[[nx.Graph, list[str]], list[str]] | None = None,
+) -> tuple[str | None, str | None]:
     """Shared node resolution for the `explain` CLI command and the get_node /
     get_neighbors MCP tools.
 
@@ -2636,6 +2642,11 @@ def _resolve_single_node(G: nx.Graph, label: str) -> tuple[str | None, str | Non
     A node id names exactly one node, so it resolves before any ranking: the
     refusals tell the caller to retry with the id, and an id that tokenizes
     like a source path must not lose to that file's node (#5343).
+
+    ``narrow`` lets a caller that knows more than the graph (the CLI knows which
+    directory it was run from) cut the winning tier down before the ambiguity
+    check. It must return a non-empty subset of the tier, in tier order; None
+    keeps the default behaviour.
     """
     if label in G:
         return label, None
@@ -2645,13 +2656,20 @@ def _resolve_single_node(G: nx.Graph, label: str) -> tuple[str | None, str | Non
             return None, f"No node matching '{label}' found."
         return None, _near_miss_message(G, label, substring)
     tier = source_exact or exact or prefix
+    if narrow is not None:
+        tier = narrow(G, tier)
     refusal = _tier_refusal(G, label, tier, file_query=bool(source_exact) and "::" not in label)
     if refusal:
         return None, refusal
     return tier[0], None
 
 
-def _query_name_refusal(G: nx.Graph, label: str) -> str | None:
+def _query_name_refusal(
+    G: nx.Graph,
+    label: str,
+    *,
+    narrow: Callable[[nx.Graph, list[str]], list[str]] | None = None,
+) -> str | None:
     """Refuse a `query`/`--seed` value only when it is a literal node NAME that
     matches several nodes, not when it is merely a search keyword.
 
@@ -2668,6 +2686,8 @@ def _query_name_refusal(G: nx.Graph, label: str) -> str | None:
     tier = source_exact or exact
     if not tier:
         return None
+    if narrow is not None:
+        tier = narrow(G, tier)
     refusal = _tier_refusal(G, label, tier,
                             file_query=bool(source_exact) and "::" not in label)
     return refusal if _is_ambiguity_refusal(refusal) else None
@@ -2776,7 +2796,10 @@ def _no_scoped_match_message(G: nx.Graph, path_part: str, symbol_part: str) -> s
 
 
 def _resolve_path_endpoint(
-    G: nx.Graph, query: str
+    G: nx.Graph,
+    query: str,
+    *,
+    narrow: Callable[[nx.Graph, list[str]], list[str]] | None = None,
 ) -> tuple[str | None, list[tuple[float, str]], str | None]:
     """Resolve one endpoint of the `path` CLI / `shortest_path` tool (#3913).
 
@@ -2812,6 +2835,8 @@ def _resolve_path_endpoint(
         return query, [], None
     source_exact, exact, _, _ = _find_node_tiers(G, query)
     hits = source_exact or exact
+    if hits and narrow is not None:
+        hits = narrow(G, hits)
     if hits:
         # A `path::symbol` hit also lands in `source_exact`; only a plain path
         # query makes that tier a file lookup.

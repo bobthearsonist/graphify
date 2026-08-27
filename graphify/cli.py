@@ -412,6 +412,70 @@ def _resolve_graph_path(graph_path: str, *, explicit: bool) -> str:
     return str(found)
 
 
+def _top_level_segment(source_file: str) -> str:
+    """First path segment of a repo-relative ``source_file``, or "" if none.
+
+    Both separators are accepted: ``source_file`` values are stored as they were
+    extracted and travel between machines, so a graph built on Windows can carry
+    backslashes into a POSIX reader.
+    """
+    norm = str(source_file).replace("\\", "/").strip("/")
+    return norm.split("/", 1)[0] if norm else ""
+
+
+def _cwd_scope_segment(graph_path: Path) -> str:
+    """Top-level directory of cwd relative to the graph's scan root, or "".
+
+    Indexing git worktrees alongside their canonical repo puts the same symbol in
+    the graph twice under different top-level directories (``matching/Foo.cs`` and
+    ``matching-1234-ga-merge/Foo.cs``). Where the caller is standing is the only
+    signal that says which one they mean, so surface it as the segment to match.
+
+    Returns "" when cwd is outside the scan root (or is the root itself), which
+    leaves the caller with no preference rather than a wrong one.
+    """
+    from graphify.paths import graph_root_for
+    try:
+        root = graph_root_for(graph_path).resolve()
+        rel = Path.cwd().resolve().relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    return rel.parts[0] if rel.parts else ""
+
+
+def _caller_scope_narrower(graph_path: Path):
+    """Tie-break for name lookups: prefer the top-level dir the caller is in.
+
+    A same-named symbol under two top-level directories is the normal case once
+    git worktrees are indexed beside their canonical repo, and every name lookup
+    refuses such a tie. `explain`, `path` and `query` pass the returned callable
+    to the shared resolver, which narrows the winning match tier to the
+    candidates under cwd's top-level directory before its ambiguity check.
+
+    Returns None when cwd gives no preference (outside the scan root, or at the
+    root itself). The callable leaves the tier unchanged when no candidate lives
+    under that directory, so the usual refusal and its candidate list stand.
+    Merged graphs are left alone as well: their nodes carry ``repo`` and a
+    ``source_file`` relative to that repo, whose first segment says nothing
+    about where cwd is.
+    """
+    scope = _cwd_scope_segment(graph_path)
+    if not scope:
+        return None
+    want = os.path.normcase(scope)
+
+    def _narrow(G, tier: list) -> list:
+        if any(G.nodes[nid].get("repo") for nid in tier):
+            return tier
+        local = [
+            nid for nid in tier
+            if os.path.normcase(_top_level_segment(G.nodes[nid].get("source_file") or "")) == want
+        ]
+        return local or tier
+
+    return _narrow
+
+
 def _stamped_manifest_files(
     files_by_type: dict[str, list[str]],
     sem_result: dict,
@@ -2431,6 +2495,7 @@ def dispatch_command(cmd: str) -> None:
             seeds=seeds or None,
             seed_root=graph_root,
             demote_docs=effective_demote_docs,
+            narrow=_caller_scope_narrower(gp),
         )
         querylog.log_query(
             kind="query",
@@ -2838,8 +2903,9 @@ def dispatch_command(cmd: str) -> None:
         _raw = {**_raw, "directed": True, "multigraph": True}
         _raw = dict(_raw, nodes=consumed(_raw["nodes"]), links=consumed(_raw["links"]))
         G = json_graph.node_link_graph(_raw, edges="links")
-        src_nid, src_scored, src_err = _resolve_path_endpoint(G, source_label)
-        tgt_nid, tgt_scored, tgt_err = _resolve_path_endpoint(G, target_label)
+        _narrow = _caller_scope_narrower(gp)
+        src_nid, src_scored, src_err = _resolve_path_endpoint(G, source_label, narrow=_narrow)
+        tgt_nid, tgt_scored, tgt_err = _resolve_path_endpoint(G, target_label, narrow=_narrow)
         for _label, _nid, _err in (
             (source_label, src_nid, src_err),
             (target_label, tgt_nid, tgt_err),
@@ -2998,7 +3064,7 @@ def dispatch_command(cmd: str) -> None:
         graph_path = _resolve_graph_path(graph_path, explicit=graph_explicit)
         gp = Path(graph_path).resolve()
         G = _load_cli_graph(gp)
-        nid, refusal = _resolve_single_node(G, label)
+        nid, refusal = _resolve_single_node(G, label, narrow=_caller_scope_narrower(gp))
         if nid is None:
             print(refusal)
             sys.exit(EXIT_AMBIGUOUS if _is_ambiguity_refusal(refusal) else EXIT_NOT_FOUND)
