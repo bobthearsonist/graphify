@@ -6,6 +6,7 @@ module. The path-redirect (`graphify <path>` -> extract) re-enters via a lazy
 import of main to avoid a cli<->__main__ import cycle.
 """
 from __future__ import annotations
+import contextlib
 import json
 import math
 import os
@@ -1713,6 +1714,36 @@ def _search_is_outside_project(tool_input: dict) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def _hook_guard_graph_scope():
+    """Point the guard's output-dir lookups at the graph it would actually use.
+
+    Agents run from wherever they happen to be, such as a git worktree or a
+    package subdirectory, while the graph sits at the scan root above them.
+    Every lookup the guard makes (graph.json, needs_update, manifest.json, and
+    the query stamp and per-session nudge budget under cache/) goes through
+    out_path(), which is relative to cwd. Left alone, the guard never fires in
+    exactly those places, and the session markers it writes would land in a
+    stray graphify-out under cwd. When cwd has no graph but an ancestor does,
+    scope out_path() to that graph's output dir, which is also where the read
+    commands write their query stamp. Any error leaves the guard unscoped.
+    """
+    from graphify.paths import find_graph_json_upward, out_dir_override, out_path
+    scoped_to = None
+    try:
+        if not out_path("graph.json").is_file():
+            found = find_graph_json_upward()
+            if found is not None:
+                scoped_to = found.parent
+    except Exception:
+        scoped_to = None
+    if scoped_to is None:
+        yield
+        return
+    with out_dir_override(scoped_to):
+        yield
+
+
 def _run_hook_guard(kind: str, strict: bool = False) -> None:
     """Shell-agnostic PreToolUse guard (#522).
 
@@ -1733,6 +1764,11 @@ def _run_hook_guard(kind: str, strict: bool = False) -> None:
     the same budget, and is never denied.
     Out-of-project and graph-output targets are ignored; stale graphs never block.
     """
+    with _hook_guard_graph_scope():
+        _run_hook_guard_in_scope(kind, strict)
+
+
+def _run_hook_guard_in_scope(kind: str, strict: bool) -> None:
     from graphify.paths import out_path
     # Gemini's BeforeTool hook takes no stdin and must ALWAYS return a decision so
     # the tool is never blocked; the graph nudge is appended only when a graph
