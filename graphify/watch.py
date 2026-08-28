@@ -2537,7 +2537,7 @@ def _current_build_state(
 def _graph_json_is_complete(path: Path) -> bool:
     """Cheap structural check that ``path`` holds a whole JSON object (#4748).
 
-    Deliberately not a full ``json.load``. graph.json is capped at 512 MiB by
+    Deliberately not a full ``json.load``. graph.json is capped at 2 GiB by
     default (``GRAPHIFY_MAX_GRAPH_BYTES``), and the rebuild that just wrote it is
     still holding its own copy of the graph, so parsing it again can add a
     gigabyte of peak RSS to answer one question: did the bytes land whole.
