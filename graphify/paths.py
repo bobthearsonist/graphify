@@ -16,6 +16,7 @@ flow) and every reader honours it.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import functools
 import json
@@ -24,6 +25,7 @@ import re
 import stat
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
@@ -544,13 +546,37 @@ def disambiguate_ambiguous_candidates(
 GRAPHIFY_OUT_NAME = os.path.basename(os.path.normpath(GRAPHIFY_OUT))
 
 
+# Scoped replacement for the output dir, set only by out_dir_override(). A
+# read-only caller that found its graph in an ancestor rather than under cwd
+# (the hook guard) needs every output-dir lookup it makes, including those in
+# helpers it calls, to agree on that one directory. A ContextVar keeps the
+# override confined to the caller's own context.
+_OUT_DIR_OVERRIDE: "_ContextVar[Path | None]" = _ContextVar(
+    "_OUT_DIR_OVERRIDE", default=None
+)
+
+
 def out_path(*parts: str) -> Path:
     """A path inside the configured output dir, e.g. ``out_path("cache")``.
 
     ``Path(GRAPHIFY_OUT) / ...`` resolves correctly for both a relative name
-    ("graphify-out") and an absolute override ("/shared/graphify-out").
+    ("graphify-out") and an absolute override ("/shared/graphify-out"). Inside
+    ``out_dir_override(d)`` it resolves under ``d`` instead.
     """
+    override = _OUT_DIR_OVERRIDE.get()
+    if override is not None:
+        return Path(override, *parts)
     return Path(GRAPHIFY_OUT, *parts)
+
+
+@contextlib.contextmanager
+def out_dir_override(directory: "str | Path") -> "Iterator[None]":
+    """Resolve ``out_path()`` under *directory* for the duration of the block."""
+    token = _OUT_DIR_OVERRIDE.set(Path(directory))
+    try:
+        yield
+    finally:
+        _OUT_DIR_OVERRIDE.reset(token)
 
 
 def graph_root_for(gp: Path) -> Path:
