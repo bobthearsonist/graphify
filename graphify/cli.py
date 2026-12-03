@@ -2725,6 +2725,7 @@ def dispatch_command(cmd: str) -> None:
         from graphify.analyze import find_import_cycles, format_import_cycles_text
 
         graph_path = _default_graph_path()
+        graph_explicit = False
         max_length = 5
         top_n = 20
         as_json = "--json" in sys.argv
@@ -2733,9 +2734,11 @@ def dispatch_command(cmd: str) -> None:
         while i < len(args):
             if args[i] == "--graph" and i + 1 < len(args):
                 graph_path = args[i + 1]
+                graph_explicit = True
                 i += 2
             elif args[i].startswith("--graph="):
                 graph_path = args[i].split("=", 1)[1]
+                graph_explicit = True
                 i += 1
             elif args[i] == "--max-length" and i + 1 < len(args):
                 try:
@@ -2773,6 +2776,7 @@ def dispatch_command(cmd: str) -> None:
         if top_n < 0:
             print("error: --top must be >= 0", file=sys.stderr)
             sys.exit(1)
+        graph_path = _resolve_graph_path(graph_path, explicit=graph_explicit)
         gp = Path(graph_path).resolve()
         if not gp.exists():
             print(f"error: graph file not found: {gp}", file=sys.stderr)
@@ -3223,11 +3227,13 @@ def dispatch_command(cmd: str) -> None:
 
         label = sys.argv[2]
         graph_path = _default_graph_path()
+        graph_explicit = False
         max_chars = DEFAULT_MAX_CHARS
         args = sys.argv[3:]
         for i, a in enumerate(args):
             if a == "--graph" and i + 1 < len(args):
                 graph_path = args[i + 1]
+                graph_explicit = True
             elif a == "--max-chars" and i + 1 < len(args):
                 try:
                     max_chars = max(1, int(args[i + 1]))
@@ -3235,6 +3241,7 @@ def dispatch_command(cmd: str) -> None:
                     print(f"error: --max-chars needs an integer, got {args[i + 1]!r}",
                           file=sys.stderr)
                     sys.exit(1)
+        graph_path = _resolve_graph_path(graph_path, explicit=graph_explicit)
         gp = Path(graph_path).resolve()
         G = _load_cli_graph(gp)
         nid, refusal = resolve_section_query(G, label)
