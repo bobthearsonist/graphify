@@ -86,6 +86,32 @@ def test_predicate_sees_a_reinclude_in_a_nested_ignore_file(tmp_path):
     assert not ignored_predicate(tmp_path)(linked_source)
 
 
+def test_incremental_update_follows_a_change_to_the_reinclude_list(tmp_path):
+    """Adding a worktree to the re-include list brings it in on the next
+    incremental update, and dropping it evicts its nodes although its files
+    are still on disk."""
+    from graphify.watch import _rebuild_code
+
+    workspace(tmp_path)
+    ignore = tmp_path / ".graphifyignore"
+
+    def sources():
+        graph = json.loads((tmp_path / "graphify-out" / "graph.json").read_text(encoding="utf-8"))
+        return {Path(n["source_file"]).parts[0] for n in graph["nodes"] if n.get("source_file")}
+
+    ignore.write_text("/*/\n!app/\n", encoding="utf-8")
+    assert _rebuild_code(tmp_path, acquire_lock=False) is True
+    assert sources() == {"app"}
+
+    ignore.write_text("/*/\n!app/\n!app-feature/\n", encoding="utf-8")
+    assert _rebuild_code(tmp_path, incremental=True, acquire_lock=False) is True
+    assert sources() == {"app", "app-feature"}
+
+    ignore.write_text("/*/\n!app/\n", encoding="utf-8")
+    assert _rebuild_code(tmp_path, incremental=True, acquire_lock=False) is True
+    assert sources() == {"app"}
+
+
 def test_reconcile_keeps_records_owned_by_reincluded_linked_copy(tmp_path):
     source, linked_source, _ = workspace(tmp_path)
     (tmp_path / ".graphifyignore").write_text("!app-feature/\n", encoding="utf-8")
