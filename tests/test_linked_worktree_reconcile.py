@@ -60,3 +60,49 @@ def test_reconcile_prunes_node_edge_and_hyperedge_owned_by_linked_copy(tmp_path,
     assert {n["id"] for n in result["nodes"]} == {"a", "b", "control"}
     assert [e["source_file"] for e in result["edges"]] == [control.relative_to(tmp_path).as_posix()]
     assert [h["id"] for h in result["hyperedges"]] == ["control-edge"]
+
+
+def test_predicate_matches_scan_for_reincluded_linked_worktree(tmp_path):
+    """An explicit `!` re-include keeps the linked copy in the scan, and the
+    predicate watch uses for eviction must agree, or the next reconcile would
+    drop what the build just added."""
+    source, linked_source, _ = workspace(tmp_path)
+    (tmp_path / ".graphifyignore").write_text("/*/\n!app/\n!app-feature/\n", encoding="utf-8")
+    files = {Path(p).resolve() for group in detect(tmp_path)["files"].values() for p in group}
+    assert source.resolve() in files
+    assert linked_source.resolve() in files
+    assert not ignored_predicate(tmp_path)(linked_source)
+
+
+def test_predicate_sees_a_reinclude_in_a_nested_ignore_file(tmp_path):
+    """The re-include may live in an ignore file between the scan root and the
+    worktree; the predicate loads it before deciding, as the scan does."""
+    group = tmp_path / "group"
+    group.mkdir()
+    source, linked_source, _ = workspace(group)
+    (group / ".graphifyignore").write_text("!app-feature/\n", encoding="utf-8")
+    files = {Path(p).resolve() for g in detect(tmp_path)["files"].values() for p in g}
+    assert linked_source.resolve() in files
+    assert not ignored_predicate(tmp_path)(linked_source)
+
+
+def test_reconcile_keeps_records_owned_by_reincluded_linked_copy(tmp_path):
+    source, linked_source, _ = workspace(tmp_path)
+    (tmp_path / ".graphifyignore").write_text("!app-feature/\n", encoding="utf-8")
+    nodes = [{"id": n, "label": n, "source_file": str(source), "_origin": "ast"} for n in ["a", "b"]]
+    old = {"nodes": list(nodes),
+           "links": [{"source": "a", "target": "b", "relation": "references",
+                      "source_file": str(linked_source), "_origin": "semantic"}],
+           "hyperedges": [{"id": "linked-edge", "nodes": ["a", "b"], "source_file": str(linked_source)}]}
+    out = tmp_path / "graphify-out"
+    out.mkdir()
+    graph = out / "graph.json"
+    graph.write_text(json.dumps(old), encoding="utf-8")
+    result, _ = _reconcile_existing_graph(graph, {"nodes": nodes, "edges": [], "hyperedges": []},
+        out=out, project_root=tmp_path, watch_root=tmp_path,
+        code_files=[source], extract_targets=[source], full_rebuild=True,
+        deleted_paths=set(), deleted_source_identities=set(),
+        is_ignored_full=ignored_predicate(tmp_path))
+    linked_rel = linked_source.relative_to(tmp_path).as_posix()
+    assert [e["source_file"] for e in result["edges"]] == [linked_rel]
+    assert [h["id"] for h in result["hyperedges"]] == ["linked-edge"]

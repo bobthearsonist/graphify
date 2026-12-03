@@ -4741,6 +4741,44 @@ def test_detect_keeps_worktree_whose_main_is_outside_root(tmp_path):
     assert any("src/a.py" in f for f in all_files)
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_detect_indexes_linked_worktree_reincluded_by_graphifyignore(tmp_path):
+    """A deny-all allowlist that re-includes a linked worktree by name keeps
+    it: the explicit `!` entry wins over the sibling-worktree skip (#4683)."""
+    ws, _app, _wt = _git_workspace_with_worktree(tmp_path)
+    (ws / ".graphifyignore").write_text("/*/\n!app/\n!app-feature/\n")
+    result = detect(ws)
+    all_files = as_posix_list(f for files in result["files"].values() for f in files)
+    assert any("app/src/a.py" in f for f in all_files)
+    assert any("app-feature/src/a.py" in f for f in all_files), "re-included worktree was pruned"
+    assert not any("app-feature" in p for p in result["pruned_noise_dirs"])
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_detect_reinclude_keeps_only_the_worktree_it_names(tmp_path):
+    """Re-including one worktree leaves every other linked worktree skipped,
+    and a lone `!` rule counts even with no deny rule before it."""
+    ws, app, _wt = _git_workspace_with_worktree(tmp_path)
+    _git(app, "worktree", "add", "-q", str(ws / "app-other"))
+    (ws / ".graphifyignore").write_text("!app-feature/\n")
+    result = detect(ws)
+    all_files = as_posix_list(f for files in result["files"].values() for f in files)
+    assert any("app-feature/src/a.py" in f for f in all_files)
+    assert not any("app-other/" in f for f in all_files)
+    assert any("app-other" in p for p in result["pruned_noise_dirs"])
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_detect_later_rule_overrides_worktree_reinclude(tmp_path):
+    """Last match wins: a re-include followed by a rule that matches the
+    worktree again is not a re-include."""
+    ws, _app, _wt = _git_workspace_with_worktree(tmp_path)
+    (ws / ".graphifyignore").write_text("!app-feature/\napp-*/\n")
+    result = detect(ws)
+    all_files = as_posix_list(f for files in result["files"].values() for f in files)
+    assert not any("app-feature/" in f for f in all_files)
+
+
 def test_detect_keeps_submodule_gitdir_without_commondir(tmp_path):
     """A submodule's .git file points at <super>/.git/modules/<name>, which
     carries no commondir — it is not a linked worktree and stays indexed
