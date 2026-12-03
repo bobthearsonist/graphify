@@ -2082,6 +2082,35 @@ def _is_scan_ignored(
     return identity not in tracked_files and identity not in tracked_dirs
 
 
+def _explicitly_reincluded(
+    directory: Path, explicit_patterns: list[tuple[Path, str]]
+) -> bool:
+    """Whether the last .graphifyignore/--exclude rule matching *directory* is a ``!``.
+
+    The linked-worktree skip (#4683) runs before ignore rules are consulted,
+    so on its own no rule can bring such a worktree back. A workspace that
+    scans several sibling checkouts and lists the worktrees it wants with
+    ``!name/`` re-includes needs that explicit entry to win, while every other
+    linked worktree keeps being skipped. Only rules that match the directory
+    itself count; a re-include never reaches past an excluded ancestor, which
+    the walk would not have descended anyway. .gitignore rules are not
+    consulted: a worktree is only ever brought back by an explicit graphify
+    rule.
+    """
+    if not any(pattern.startswith("!") for _anchor, pattern in explicit_patterns):
+        return False
+    # Evaluate the directory alone: with its parent as the root, _is_ignored's
+    # parent-exclusion walk has no ancestors to test.
+    parent = directory.parent
+    as_positive = [
+        (anchor, pattern[1:] if pattern.startswith("!") else pattern)
+        for anchor, pattern in explicit_patterns
+    ]
+    if not _is_ignored(directory, parent, as_positive):
+        return False  # no explicit rule names this directory at all
+    return not _is_ignored(directory, parent, explicit_patterns)
+
+
 def ignored_predicate(
     root: Path,
     *,
@@ -2147,9 +2176,22 @@ def ignored_predicate(
             parent = parent / part
             if parent not in linked_boundaries:
                 main_root = _linked_worktree_main_root(parent)
-                linked_boundaries[parent] = (
-                    main_root is not None and _resolves_under_root(main_root, root)
-                )
+                skip = main_root is not None and _resolves_under_root(main_root, root)
+                if skip:
+                    # A re-include for this worktree lives in an ignore file
+                    # above it; load those before asking, as detect()'s walk
+                    # would have by the time it reached the worktree.
+                    lineage = root
+                    for lineage_part in parent.relative_to(root).parts[:-1]:
+                        lineage = lineage / lineage_part
+                        if lineage not in loaded_dirs:
+                            loaded_dirs.add(lineage)
+                            patterns.extend(_load_dir_own_ignore(lineage, gitignore=gitignore))
+                            explicit_patterns.extend(
+                                _load_dir_own_ignore(lineage, gitignore=False)
+                            )
+                    skip = not _explicitly_reincluded(parent, explicit_patterns)
+                linked_boundaries[parent] = skip
             if linked_boundaries[parent]:
                 return True
         # Load ignore files along this path's own lineage — detect()'s walk
@@ -2452,8 +2494,14 @@ def detect(root: Path, *, follow_symlinks: bool | None = None, google_workspace:
                     # worktree's name is arbitrary) nor info/exclude (the scan
                     # root need not be a repo) reach this sibling layout, but
                     # its .git file + commondir back-pointer identify it.
+                    # An explicit `!` re-include in .graphifyignore (or
+                    # --exclude) keeps it: see _explicitly_reincluded.
                     _wt_main = _linked_worktree_main_root(child)
-                    if _wt_main is not None and _resolves_under_root(_wt_main, root):
+                    if (
+                        _wt_main is not None
+                        and _resolves_under_root(_wt_main, root)
+                        and not _explicitly_reincluded(child, explicit_ignore_patterns)
+                    ):
                         pruned_noise.append(str(child) + os.sep)
                         continue
                     # Directory-level pruning: ONE ignore evaluation excludes the
